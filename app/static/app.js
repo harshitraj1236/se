@@ -250,6 +250,11 @@ document.addEventListener("DOMContentLoaded", () => {
     loadBenchmarkSamples();
     initPrescriptionPdfGenerator();
     initPickupPdfGenerator();
+    registerServiceWorker();
+    initOfflineHistory();
+    initSpeechAssistant();
+    initShareActions();
+    initPosQrScanner();
 
     // Initial leaf preview
     const preview = document.getElementById("imagePreview");
@@ -525,7 +530,16 @@ function initDiagnosisRunner() {
     });
 }
 
-function renderDiagnosisResultsWithAnimation(data) {
+function renderDiagnosisResultsWithAnimation(data, skipHistorySave = false) {
+    if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const speakBtn = document.getElementById("btnSpeakDiagnosis");
+        if (speakBtn) speakBtn.textContent = "🔊 Listen";
+    }
+    if (!skipHistorySave) {
+        saveDiagnosisToOfflineHistory(data);
+    }
+
     const placeholder = document.getElementById("diagPlaceholder");
     const resBox = document.getElementById("diagResults");
 
@@ -898,7 +912,7 @@ function updateMapStoreMarkers(stores, farmerLat, farmerLon) {
                 <div class="map-popup-title">${s.store_name}</div>
                 <div class="map-popup-meta">
                     <div>📍 ${s.store_address}</div>
-                    <div>📞 ${s.store_phone}</div>
+                    <div>📞 <a href="tel:${s.store_phone}" class="phone-link">${s.store_phone}</a></div>
                     <div style="margin-top:4px;"><strong>${s.medicine_name}</strong></div>
                     <div style="color:${pinColor}; font-weight:700;">Stock: ${s.stock_quantity} (${s.unit_type}) • ₹${s.price_inr.toFixed(2)}</div>
                     <div>Distance: ${s.distance_km.toFixed(1)} km (~${s.estimated_driving_time_minutes} min)</div>
@@ -958,7 +972,7 @@ function renderStoreResults(stores) {
         tr.innerHTML = `
             <td data-label="Store">
                 <div style="font-weight:700; color:var(--text-primary);">${s.store_name}</div>
-                <div class="text-muted" style="font-size:0.75rem; margin-top:2px;">📍 ${s.store_address} • 📞 ${s.store_phone}</div>
+                <div class="text-muted" style="font-size:0.75rem; margin-top:2px;">📍 ${s.store_address} • 📞 <a href="tel:${s.store_phone}" class="phone-link">${s.store_phone}</a></div>
             </td>
             <td data-label="Distance"><strong style="color:var(--secondary);">${s.distance_km.toFixed(1)} km</strong></td>
             <td data-label="Transit Time"><span style="color:var(--text-secondary);">~${s.estimated_driving_time_minutes} min</span></td>
@@ -1087,12 +1101,21 @@ function updateReservationPriceSummary() {
     document.getElementById("resEstimatedPrice").textContent = `₹${total.toFixed(2)}`;
 }
 
-function renderReservationTicket(data) {
+function renderReservationTicket(data, skipSave = false) {
     state.lastReservation = data;
+    if (!skipSave) {
+        try {
+            localStorage.setItem("plantcare_last_ticket", JSON.stringify(data));
+        } catch (e) {
+            console.warn("Unable to save ticket offline:", e);
+        }
+    }
     document.getElementById("tokenPlaceholder").classList.add("hidden");
     const tokenResult = document.getElementById("tokenResult");
     tokenResult.classList.remove("hidden");
-    scrollToElementOnMobile(tokenResult);
+    if (!skipSave) {
+        scrollToElementOnMobile(tokenResult);
+    }
 
     document.getElementById("dispPickupCode").textContent = data.pickup_code;
     document.getElementById("dispResId").textContent = data.reservation_id;
@@ -1102,6 +1125,22 @@ function renderReservationTicket(data) {
     document.getElementById("dispQty").textContent = `${data.quantity_reserved} Units`;
     document.getElementById("dispPrice").textContent = `₹${data.total_price_inr.toFixed(2)}`;
     document.getElementById("dispExpiry").textContent = data.expires_at;
+
+    // Render scannable QR code for agro-dealer POS counter
+    const qrEl = document.getElementById("pickupQrCode");
+    if (qrEl) {
+        qrEl.innerHTML = "";
+        if (typeof QRCode !== "undefined") {
+            new QRCode(qrEl, {
+                text: data.pickup_code,
+                width: 84,
+                height: 84,
+                colorDark: "#0f172a",
+                colorLight: "#ffffff",
+                correctLevel: QRCode.CorrectLevel.M
+            });
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1167,7 +1206,7 @@ async function loadStoresCatalog() {
             card.innerHTML = `
                 <div class="store-card-name">${s.store_name}</div>
                 <div class="store-card-license">Lic: ${s.government_license_number}</div>
-                <div class="store-card-phone">📞 ${s.contact_phone}</div>
+                <div class="store-card-phone">📞 <a href="tel:${s.contact_phone}" class="phone-link">${s.contact_phone}</a></div>
                 <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:4px;">${s.physical_address}</div>
                 <div style="font-size:0.72rem; color:var(--primary); margin-top:6px; font-weight:600;">🕒 ${s.operating_hours}</div>
             `;
@@ -1507,4 +1546,230 @@ function initPickupPdfGenerator() {
         // Download
         doc.save(`Pickup_Slip_${r.pickup_code}.pdf`);
     });
+}
+
+// ---------------------------------------------------------------------------
+// 12. PWA Registration, Offline History, Voice Read-Aloud, Share & POS QR
+// ---------------------------------------------------------------------------
+
+function registerServiceWorker() {
+    if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch((err) => {
+            console.warn("Service worker registration skipped:", err);
+        });
+    }
+}
+
+const HISTORY_STORAGE_KEY = "plantcare_diag_history";
+
+function saveDiagnosisToOfflineHistory(data) {
+    try {
+        const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        const entry = {
+            savedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            data,
+        };
+        const updated = [
+            entry,
+            ...list.filter((item) => item.data && (item.data.disease_name !== data.disease_name || item.data.crop !== data.crop))
+        ].slice(0, 5);
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(updated));
+        renderOfflineHistory();
+    } catch (e) {
+        console.warn("Failed to cache diagnosis offline:", e);
+    }
+}
+
+function renderOfflineHistory() {
+    const section = document.getElementById("offlineHistorySection");
+    const listEl = document.getElementById("offlineHistoryList");
+    if (!section || !listEl) return;
+
+    let list = [];
+    try {
+        const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+        list = raw ? JSON.parse(raw) : [];
+    } catch (e) {
+        list = [];
+    }
+
+    if (!list.length) {
+        section.classList.add("hidden");
+        listEl.innerHTML = "";
+        return;
+    }
+
+    section.classList.remove("hidden");
+    listEl.innerHTML = "";
+    list.forEach((item) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "history-pill";
+        btn.textContent = `${item.data.crop}: ${item.data.disease_name} (${item.savedAt})`;
+        btn.addEventListener("click", () => {
+            state.lastDiagnosis = item.data;
+            renderDiagnosisResultsWithAnimation(item.data, true);
+        });
+        listEl.appendChild(btn);
+    });
+}
+
+function initOfflineHistory() {
+    renderOfflineHistory();
+    const clearBtn = document.getElementById("btnClearHistory");
+    if (clearBtn) {
+        clearBtn.addEventListener("click", () => {
+            localStorage.removeItem(HISTORY_STORAGE_KEY);
+            renderOfflineHistory();
+        });
+    }
+
+    // Restore last reservation ticket offline if available
+    try {
+        const savedTicket = localStorage.getItem("plantcare_last_ticket");
+        if (savedTicket) {
+            const parsed = JSON.parse(savedTicket);
+            if (parsed && parsed.pickup_code) {
+                renderReservationTicket(parsed, true);
+            }
+        }
+    } catch (e) {
+        console.warn("Unable to restore offline ticket:", e);
+    }
+}
+
+function initSpeechAssistant() {
+    const btn = document.getElementById("btnSpeakDiagnosis");
+    if (!btn) return;
+
+    btn.addEventListener("click", () => {
+        if (!("speechSynthesis" in window)) {
+            alert("Voice read-aloud is not supported in this browser.");
+            return;
+        }
+        if (window.speechSynthesis.speaking) {
+            window.speechSynthesis.cancel();
+            btn.textContent = "🔊 Listen";
+            return;
+        }
+        if (!state.lastDiagnosis) {
+            alert("Please run a diagnosis first.");
+            return;
+        }
+
+        const d = state.lastDiagnosis;
+        const chem = d.chemical_treatments?.[0];
+        const org = d.organic_treatments?.[0];
+        const actions = (d.immediate_actions || []).slice(0, 2).join(". ");
+        let medSummary = "";
+        if (chem) {
+            medSummary = `Recommended chemical treatment: ${chem.name}, dosage ${chem.dosage_per_acre} per acre, with a ${chem.pre_harvest_interval_days} day safety waiting period.`;
+        } else if (org) {
+            medSummary = `Recommended organic protocol: ${org.name}, dosage ${org.dosage_per_acre} per acre.`;
+        }
+
+        const speechText = `Diagnosis for ${d.crop}: ${d.disease_name}. Severity is ${d.severity}, affecting ${d.affected_percentage} percent of the leaf. Immediate actions: ${actions}. ${medSummary}`;
+        const utterance = new SpeechSynthesisUtterance(speechText);
+        utterance.rate = 0.95;
+        utterance.onend = () => { btn.textContent = "🔊 Listen"; };
+        utterance.onerror = () => { btn.textContent = "🔊 Listen"; };
+
+        btn.textContent = "⏹️ Stop";
+        window.speechSynthesis.speak(utterance);
+    });
+}
+
+async function shareTextOrWhatsApp(title, text) {
+    if (navigator.share) {
+        try {
+            await navigator.share({ title, text });
+            return;
+        } catch (err) {
+            if (err.name === "AbortError") return;
+        }
+    }
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(`${title}\n\n${text}`)}`;
+    window.open(waUrl, "_blank", "noopener,noreferrer");
+}
+
+function initShareActions() {
+    const btnShareDiag = document.getElementById("btnShareDiagnosis");
+    if (btnShareDiag) {
+        btnShareDiag.addEventListener("click", () => {
+            if (!state.lastDiagnosis) return;
+            const d = state.lastDiagnosis;
+            const med = d.chemical_treatments?.[0]?.name || d.organic_treatments?.[0]?.name || "Preventive care";
+            const summary = `Crop: ${d.crop}\nDisease: ${d.disease_name} (${d.scientific_name})\nSeverity: ${d.severity} (${d.affected_percentage}%)\nRecommended: ${med}`;
+            shareTextOrWhatsApp("PlantCare AI Diagnosis", summary);
+        });
+    }
+
+    const btnSharePickup = document.getElementById("btnSharePickup");
+    if (btnSharePickup) {
+        btnSharePickup.addEventListener("click", () => {
+            if (!state.lastReservation) return;
+            const r = state.lastReservation;
+            const summary = `Pickup Code: ${r.pickup_code}\nStore: ${r.store_name}\nMedicine: ${r.medicine_name} (${r.quantity_reserved} units)\nTotal Payable: ₹${r.total_price_inr.toFixed(2)}\nValid Until: ${r.expires_at}`;
+            shareTextOrWhatsApp("PlantCare AI Pickup Code", summary);
+        });
+    }
+}
+
+function initPosQrScanner() {
+    const btnToggle = document.getElementById("btnToggleQrScanner");
+    const btnClose = document.getElementById("btnCloseQrScanner");
+    const container = document.getElementById("qrScannerContainer");
+    const inputCode = document.getElementById("posPickupCodeInput");
+    const btnFulfill = document.getElementById("btnFulfillPickup");
+    if (!btnToggle || !container) return;
+
+    let scanner = null;
+
+    async function stopScanner() {
+        container.classList.add("hidden");
+        if (scanner) {
+            try {
+                await scanner.stop();
+                await scanner.clear();
+            } catch (e) {
+                console.warn("Scanner stop warning:", e);
+            }
+            scanner = null;
+        }
+    }
+
+    btnToggle.addEventListener("click", async () => {
+        if (!container.classList.contains("hidden")) {
+            await stopScanner();
+            return;
+        }
+        if (typeof Html5Qrcode === "undefined") {
+            alert("QR scanner library is still loading. Please try again.");
+            return;
+        }
+
+        container.classList.remove("hidden");
+        try {
+            scanner = new Html5Qrcode("qrReader");
+            await scanner.start(
+                { facingMode: "environment" },
+                { fps: 10, qrbox: { width: 220, height: 220 } },
+                async (decodedText) => {
+                    const code = decodedText.trim().toUpperCase();
+                    if (inputCode) inputCode.value = code;
+                    await stopScanner();
+                    if (btnFulfill) btnFulfill.click();
+                },
+                () => {}
+            );
+        } catch (err) {
+            alert(`Camera access unavailable: ${err.message || err}`);
+            await stopScanner();
+        }
+    });
+
+    if (btnClose) {
+        btnClose.addEventListener("click", stopScanner);
+    }
 }

@@ -260,6 +260,22 @@ if static_path.exists():
             return FileResponse(str(index_file))
         return JSONResponse({"message": "PlantCare AI API is running. Visit /docs for OpenAPI documentation."})
 
+    @app.get("/manifest.json", include_in_schema=False)
+    async def serve_manifest():
+        """Serves PWA web app manifest at root scope."""
+        manifest_file = static_path / "manifest.json"
+        if manifest_file.exists():
+            return FileResponse(str(manifest_file), media_type="application/manifest+json")
+        return JSONResponse(status_code=404, content={"detail": "Manifest not found"})
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def serve_service_worker():
+        """Serves PWA service worker at root scope for offline caching."""
+        sw_file = static_path / "sw.js"
+        if sw_file.exists():
+            return FileResponse(str(sw_file), media_type="application/javascript")
+        return JSONResponse(status_code=404, content={"detail": "Service worker not found"})
+
 
 # ---------------------------------------------------------------------------
 # Global Exception Sanitization
