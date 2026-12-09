@@ -1,0 +1,25 @@
+{
+  "name": "PlantCare AI - Precision Crop Pathology & Hyperlocal Medicine",
+  "short_name": "PlantCare AI",
+  "description": "Precision crop disease diagnosis, CIBRC-compliant prescriptions, and real-time hyperlocal agro-dealer inventory reservation.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#080d1a",
+  "background_color": "#080d1a",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

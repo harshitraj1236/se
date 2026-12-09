@@ -3,7 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#080d1a">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>PlantCare AI - Precision Crop Pathology & Hyperlocal Medicine Availability</title>
+    <link rel="manifest" href="/manifest.json">
+    <link rel="apple-touch-icon" href="/static/icon-192.png">
     <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
     <link rel="icon" type="image/png" sizes="64x64" href="/static/favicon-64.png">
     <link rel="shortcut icon" href="/static/favicon.ico">
@@ -111,6 +116,15 @@
                     <button id="btnRunDiagnosis" class="btn btn-primary btn-block">
                         🔍 Execute Computer Vision Pathology Inference
                     </button>
+
+                    <!-- Offline Saved Diagnosis History -->
+                    <div id="offlineHistorySection" class="offline-history-box hidden">
+                        <div class="offline-history-header">
+                            <span>🕘 Recent Saved Diagnoses (Offline Ready)</span>
+                            <button type="button" id="btnClearHistory" class="btn-link-clear">Clear</button>
+                        </div>
+                        <div id="offlineHistoryList" class="offline-history-list"></div>
+                    </div>
                 </div>
 
                 <!-- Right Column: Diagnostic & Regulatory Prescription Results -->
@@ -183,12 +197,18 @@
                             </div>
                         </div>
 
-                        <div class="action-footer" style="display: flex; gap: 12px; flex-wrap: wrap;">
+                        <div class="action-footer" style="display: flex; gap: 10px; flex-wrap: wrap;">
                             <button id="btnFindStoresForPrescription" class="btn btn-accent flex-1">
                                 📍 Locate In-Stock Agro-Dealers (Within 25 km)
                             </button>
-                            <button id="btnDownloadPrescriptionPdf" class="btn btn-outline" style="border-color: var(--primary); color: #34d399;">
-                                📄 Download Official Prescription Receipt
+                            <button id="btnSpeakDiagnosis" type="button" class="btn btn-outline" style="border-color: var(--secondary); color: var(--secondary);">
+                                🔊 Listen
+                            </button>
+                            <button id="btnDownloadPrescriptionPdf" type="button" class="btn btn-outline" style="border-color: var(--primary); color: #34d399;">
+                                📄 PDF Receipt
+                            </button>
+                            <button id="btnShareDiagnosis" type="button" class="btn btn-outline" style="border-color: #a78bfa; color: #c4b5fd;">
+                                📲 Share
                             </button>
                         </div>
                     </div>
@@ -391,8 +411,15 @@
                     <div id="tokenResult" class="hidden">
                         <div class="ticket-card">
                             <div class="ticket-status-badge">RESERVATION CONFIRMED</div>
-                            <div class="pickup-code-display" id="dispPickupCode">PK-E38B12</div>
-                            <div class="pickup-code-label">OFFICIAL PICKUP CODE</div>
+                            <div class="ticket-header-row">
+                                <div>
+                                    <div class="pickup-code-display" id="dispPickupCode">PK-E38B12</div>
+                                    <div class="pickup-code-label">OFFICIAL PICKUP CODE</div>
+                                </div>
+                                <div id="pickupQrBox" class="pickup-qr-box" title="Scan at Agro-Dealer Counter">
+                                    <div id="pickupQrCode"></div>
+                                </div>
+                            </div>
 
                             <div class="ticket-details-grid">
                                 <div>
@@ -429,9 +456,12 @@
                                 ⚠️ If not claimed within 4 hours, held units automatically restock into store inventory to prevent retail holding lockouts.
                             </div>
 
-                            <div style="margin-top: 16px; text-align: center;">
-                                <button id="btnDownloadPickupPdf" class="btn btn-outline btn-block" style="border-color: #38bdf8; color: #38bdf8;">
-                                    📄 Download Official Pickup Receipt Slip (PDF)
+                            <div class="ticket-actions-row">
+                                <button id="btnDownloadPickupPdf" type="button" class="btn btn-outline flex-1" style="border-color: #38bdf8; color: #38bdf8;">
+                                    📄 Download Pickup Slip (PDF)
+                                </button>
+                                <button id="btnSharePickup" type="button" class="btn btn-outline" style="border-color: #a78bfa; color: #c4b5fd;">
+                                    📲 Share Code
                                 </button>
                             </div>
                         </div>
@@ -453,9 +483,20 @@
                         <label for="posPickupCodeInput">Enter Customer Alphanumeric Pickup Code (PK-XXXXXX):</label>
                         <input type="text" id="posPickupCodeInput" class="form-control font-mono" placeholder="PK-XXXXXX" maxlength="12">
                     </div>
+                    <button id="btnToggleQrScanner" type="button" class="btn btn-outline btn-pos">
+                        📷 Scan QR
+                    </button>
                     <button id="btnFulfillPickup" class="btn btn-accent btn-pos">
                         ✓ Verify & Fulfill Pickup
                     </button>
+                </div>
+
+                <div id="qrScannerContainer" class="qr-scanner-container hidden">
+                    <div class="qr-scanner-header">
+                        <span>Point camera at farmer's pickup QR code</span>
+                        <button id="btnCloseQrScanner" type="button" class="btn btn-xs btn-outline">✕ Close Camera</button>
+                    </div>
+                    <div id="qrReader" class="qr-reader-box"></div>
                 </div>
 
                 <div id="posAlert" class="alert-box hidden"></div>
@@ -549,6 +590,9 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <!-- jsPDF Engine for Instant PDF Prescription Slips -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <!-- QRCode Generator & Camera Scanner for Counter Pickup -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
     <script src="/static/app.js"></script>
 </body>
 </html>
